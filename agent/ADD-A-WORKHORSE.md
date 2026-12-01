@@ -11,7 +11,7 @@ Fill these in once, then paste each block:
 UPSTREAM_URL="<the upstream repository URL>"
 CONTROLLER_URL="http://<portal-gateway-host>:8090"   # where the portal/Caddy runs
 HOST_NAME="workhorse-02"                             # unique, matches step 3
-CAPACITY=1                                           # concurrent lab slots this host offers
+CAPACITY=3                                           # concurrent lab slots; ~6GB RAM per Kali pair
 ```
 
 ## 1. Clone this repo on the new workhorse
@@ -107,18 +107,22 @@ created by the agent on demand; this ruleset blocks lab→host, lab→other
 labs, and lab→home/mgmt LAN. Audit any time with
 `sudo ./verify-isolation.sh` and its guest-side probe list.
 
-## 9. Install base images (owner-supplied launch content)
+## 9. Install base images
 
-Each role needs two files; missing templates make allocations fail loudly
-(never silently replaced — handoff §13):
+**Primary path — the portal distributes**: author versions in Administration →
+Machine images, then press **Distribute** — the agent streams files from the
+controller (`template-fetch`) and verifies sha256s (`template-verify`) with no
+manual copying. Re-distribution is always safe (idempotent re-fetch).
+
+**Fallback — manual rsync** (e.g. rebuilding a workhorse with no controller
+access): each role directory needs `domain.xml` (with `@NAME@`, `@DISK@`,
+`@VNC_PORT@`, `@LAB_NET@` placeholders) and `disk-template`; missing templates
+make allocations fail loudly (never silently replaced — handoff §13):
 
 ```sh
-# on the controller or wherever images live:
+# from wherever the template files live:
 rsync -av images/attacker/ "$HOST_NAME":/var/lib/libvirt/images/ctf/images/attacker/
 rsync -av images/target/   "$HOST_NAME":/var/lib/libvirt/images/ctf/images/target/
-#   images/attacker/domain.xml     libvirt XML with @NAME@ and @DISK@ placeholders
-#   images/attacker/disk-template  qcow2 base image (Kali attacker)
-#   images/target/…                same pair for the vulnerable target
 sudo chown -R ctf-agent:ctf-agent /var/lib/libvirt/images/ctf/images
 ```
 
@@ -157,7 +161,20 @@ and template staging need none of this — they are host-agnostic.
 
 ## Maintenance
 
-- Update the agent: `cd ~/ctf-website && git pull && sudo cp -r agent /opt/ctf/ && sudo systemctl restart ctf-agent`
+## Maintenance
+
+- Update the agent (rsync, NOT `cp -r agent /opt/ctf/` — that command nests
+  the copy at /opt/ctf/agent/agent while the service keeps running the OLD
+  /opt/ctf/agent/agent.py; this bug silently skipped every update before
+  2026-12-01):
+  ```sh
+  cd ~/ctf-website && git pull
+  sudo rsync -a --delete agent/ /opt/ctf/agent/
+  sudo systemctl restart ctf-agent
+  ```
+  Verify after updating: `grep -c build-upload /opt/ctf/agent/agent.py`
+  (≥1 means the current vocabulary is live) and check there is no
+  `/opt/ctf/agent/agent` nested directory — delete it if present.
 - Rotate the token: re-run `register_host` on the controller, update `/etc/ctf/agent.toml`, restart the agent.
 - Drain the host for maintenance: set it offline on the controller (labs save,
   new allocations stop), wait for `saving` labs to complete, then reboot.

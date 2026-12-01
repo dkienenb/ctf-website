@@ -14,8 +14,9 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 1
 fi
 
-MGMT_IP="$(hostname -I | awk '{print $1}')"
-echo "==> Management IP: $MGMT_IP"
+MGMT_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1; i<=NF; i++) if ($i=="src") print $(i+1)}' | head -1)"
+[ -n "$MGMT_IP" ] || MGMT_IP="$(hostname -I | awk '{print $1}')"
+echo "==> Management IP: $MGMT_IP (the source address of the default route)"
 
 echo "==> guacd on host network (binds all interfaces, incl. management)"
 # --network host is REQUIRED: the grant's VNC hop addresses the guest on the

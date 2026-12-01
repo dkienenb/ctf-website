@@ -78,3 +78,16 @@ saves the guests even when the controller link is down (§11, §18).
 
 See `agent/ADD-A-WORKHORSE.md` for the full clone → install → register →
 verify → images runbook.
+
+## Updating the agent on an installed workhorse
+
+`git pull`, then rsync the agent tree — **do not** `cp -r agent /opt/ctf/`:
+that nests a copy at /opt/ctf/agent/agent while the service keeps running
+the old /opt/ctf/agent/agent.py (this bug silently skipped updates before
+2026-12-01):
+
+```sh
+sudo rsync -a --delete agent/ /opt/ctf/agent/
+sudo systemctl restart ctf-agent
+grep -c build-upload /opt/ctf/agent/agent.py   # ≥1 → current vocabulary live
+```
