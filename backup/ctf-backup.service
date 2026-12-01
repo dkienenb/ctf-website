@@ -3,7 +3,7 @@
 # log-file alerting (backup.log + nonzero exit; check `systemctl status`).
 # See backup/BACKUPS.md for the runbook and the restore drill.
 [Unit]
-Description=CTF portal backup (PostgreSQL + attachments + templates)
+Description=CTF portal backup (PostgreSQL app db + guacamole_db + attachments)
 After=docker.service network-online.target
 Wants=docker.service
 
@@ -11,8 +11,8 @@ Wants=docker.service
 Type=oneshot
 # server-setup.sh rewrites ExecStart with the absolute path of this
 # checkout's backup/backup.sh and installs this unit (ExecStart must be
-# absolute for systemd). Needs docker access and, via WORKHORSE_SSH_TARGETS,
-# the root user's SSH keys for the template rsync.
+# absolute for systemd). Needs docker access. Templates are intentionally
+# not backed up (disk-space protection; see backup/BACKUPS.md).
 ExecStart=backup/backup.sh
 
 [Install]

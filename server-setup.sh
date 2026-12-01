@@ -59,6 +59,8 @@ grep -Eq '^GUACD_HOSTNAME=..*' .env \
 PGUSER="${POSTGRES_USER:-ctf}"
 APP_DB="${POSTGRES_DB:-ctf}"
 GUAC_DB_PASSWORD="${GUACAMOLE_DB_PASSWORD:-}"
+[[ "$GUAC_DB_PASSWORD" != *"'"* ]] \
+  || fail "GUACAMOLE_DB_PASSWORD must not contain single quotes (the psql role creation would break)."
 
 # Loud placeholder warnings; deployment proceeds but fix before players arrive.
 for pair in "DJANGO_SECRET_KEY:change-me" "POSTGRES_PASSWORD:change-me"; do
