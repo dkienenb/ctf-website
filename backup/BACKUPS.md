@@ -12,8 +12,8 @@ Owner policy (2026-11-15): **local-only** destination for now, **daily** run,
 | PostgreSQL app DB (users, approvals, content, answers, submissions, solves, redemptions) | `pg_dump -Fc` via the compose `db` container | `BACKUP_DIR/db-<name>-<stamp>.dump` |
 | guacamole_db (connection records the grants point at) | `pg_dump -Fc` | `BACKUP_DIR/db-guacamole_db-<stamp>.dump` |
 | Challenge attachments | tar of the compose `attachments` volume | `BACKUP_DIR/attachments-<stamp>.tar.gz` |
-| Machine templates (operator-uploaded base images, `private_templates`) | tar of the compose `templates` volume | `BACKUP_DIR/templates-<stamp>.tar.gz` |
-| Pinned VM templates (owner-supplied Kali/target) | rsync from each workhorse's `images/` (templates only — writable guest disks are **not** backed up; guest-state loss falls back to the pinned template per the accepted policy) | `BACKUP_DIR/templates/<host>/` |
+| Machine templates (`private_templates`) | **deliberately not backed up** (owner decision 2026-12-01: the multi-gigabyte tars filled the controller disk and crashed the DB on 2026-11-25) | — |
+| Pinned VM templates on workhorses | **deliberately not backed up** | — |
 | Guest writable-disk state (`disks/`) | **deliberately not backed up** | — |
 
 Retention prunes each family independently to the newest
@@ -42,9 +42,10 @@ The daily response check is:
 2. `tail -n 20 backups/backup.log` — last run summary ("BACKUP OK"),
 3. `systemctl status ctf-backup.service` — timer fired and exited 0.
 
-If `WORKHORSE_SSH_TARGETS` is empty the run **warns loudly** and skips
-template sync — templates are owner-supplied launch content; either fill in
-the targets or keep your own off-machine copy of the template files.
+Templates are intentionally excluded: they are launch content, re-creatable
+via the build flow, and every workhorse holds its own sha256-verified
+distribution copy. If you want a template off-box, copy it from a workhorse
+by hand — do not re-enable the volume tar (it took the disk down once).
 
 ## Restoring (real incident)
 
@@ -52,14 +53,10 @@ the targets or keep your own off-machine copy of the template files.
 into the live stack (stops app/lab-tick/guacamole, drops + recreates the
 database, `pg_restore`, smoke-checks migrations, restarts). The current
 attachments are snapshotted to `attachments-pre-restore-*.tar.gz` first.
-Restore templates by copying the plain files back:
 
-```bash
-rsync -a backups/templates/workhorse-02/ workhorse-02:/var/lib/libvirt/images/ctf/images/
-```
-
-(then recreate pinned templates per `agent/REBUILD.md` if the volumes were
-wiped — the agent recreates templates from the image files on demand).
+Templates are not restorable from backups: if the templates volume is wiped,
+re-capture per `agent/REBUILD.md`, or copy the images dir back from a
+workhorse by hand.
 
 ## Restore drill — validation gate §22.39
 

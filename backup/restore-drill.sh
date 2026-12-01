@@ -94,8 +94,8 @@ else
   log "SKIP: no guacamole_db dump found"
 fi
 
-# --- 4. Attachments / templates tars ---------------------------------------------
-for tar in attachments templates; do
+# --- 4. Attachments tar (templates intentionally not backed up) ------------------
+for tar in attachments; do
   tarfile="$(ls -1t "$BACKUP_DIR"/$tar-*.tar.gz 2>/dev/null | grep -v pre-restore | head -n1 || true)"
   if [[ -n "$tarfile" && -s "$tarfile" ]]; then
     count="$(tar -tzf "$tarfile" | wc -l)"

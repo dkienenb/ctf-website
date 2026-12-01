@@ -11,10 +11,10 @@
 # the pre-restore database is NOT kept (restore into the drill instead if
 # you want a second opinion: backup/restore-drill.sh).
 #
-# Templates are NOT auto-restored: they are plain files. Copy them back
-# manually, e.g.
-#   rsync -a backups/templates/workhorse-02/ workhorse-02:/var/lib/libvirt/images/ctf/images/
-# then recreate pinned templates per agent/REBUILD.md if volumes were wiped.
+# Templates are NOT backed up or restored (owner decision 2026-12-01):
+# they are re-creatable via the build flow, and every workhorse holds its
+# own verified distribution copy. If the templates volume is wiped, re-capture
+# per agent/REBUILD.md, or copy the images dir back from a workhorse.
 #
 # Runbook: backup/BACKUPS.md. Owner policy: local-only destination, log-file
 # alerting — run backup/restore-drill.sh after any restore drill or real
@@ -96,11 +96,6 @@ restore_attachments() {
   restore_volume "$tarfile" attachments
 }
 
-restore_templates() {
-  local tarfile="${1:-$(latest_of 'templates-*.tar.gz')}"
-  restore_volume "$tarfile" templates
-}
-
 restore_volume() {
   local tarfile="$1" kind="$2"
   [[ -n "$tarfile" && -s "$tarfile" ]] || fail "no $kind tar in $BACKUP_DIR"
@@ -110,7 +105,6 @@ restore_volume() {
   local dest
   case "$kind" in
     attachments) dest="/app/private_attachments" ;;
-    templates)   dest="/app/private_templates" ;;
   esac
   VOL="$(docker inspect -f "{{range .Mounts}}{{if eq .Destination \"$dest\"}}{{.Name}}{{end}}{{end}}" "$APP_CID")"
   [[ -n "$VOL" ]] || fail "$kind volume not mounted on the app container"
@@ -135,18 +129,16 @@ case "${ARGS[0]:-}" in
   db)          restore_db "$APP_DB" "db-$APP_DB-*.dump" "${ARGS[1]:-}" ;;
   guacamole)   restore_db guacamole_db "db-guacamole_db-*.dump" "${ARGS[1]:-}" ;;
   attachments) restore_attachments "${ARGS[1]:-}" ;;
-  templates)   restore_templates "${ARGS[1]:-}" ;;
-  all)         restore_db "$APP_DB" "db-$APP_DB-*.dump"; restore_db guacamole_db "db-guacamole_db-*.dump"; restore_attachments; restore_templates ;;
+  all)         restore_db "$APP_DB" "db-$APP_DB-*.dump"; restore_db guacamole_db "db-guacamole_db-*.dump"; restore_attachments ;;
   *) cat <<EOF >&2
-Usage: $0 {db|guacamole|attachments|templates|all} [file] [--yes]
+Usage: $0 {db|guacamole|attachments|all} [file] [--yes]
 
   db          [dumpfile]   restore the app database (latest if omitted)
   guacamole   [dumpfile]   restore guacamole_db
   attachments [tarfile]    restore the attachments volume (auto-snapshots first)
-  templates   [tarfile]    restore the machine-templates volume (auto-snapshots first)
-  all                      db + guacamole + attachments + templates
+  all                      db + guacamole + attachments
 
---yes skips the interactive confirmation.
+Templates are intentionally not restorable from backups (see header).
 EOF
     exit 2 ;;
 esac

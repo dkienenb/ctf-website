@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Daily backup of the authoritative data (handoff §19): the PostgreSQL app
-# database + guacamole_db, the challenge-attachments volume, and the pinned
-# VM templates rsynced off the workhorses. Guest disk state (writable disks)
-# is deliberately NOT backed up: per the owner's policy, guest-state loss
-# falls back to the pinned template (labs/services.py notifies users).
+# database + guacamole_db, and the challenge-attachments volume. Guest disk
+# state (writable disks) is deliberately NOT backed up: per the owner's
+# policy, guest-state loss falls back to the pinned template (labs/services.py
+# notifies users). Pinned VM templates are also NOT backed up here (owner
+# decision 2026-12-01): multi-gigabyte image tars filled the controller disk
+# and took the database down — templates are launch content re-creatable
+# from the build flow, and their distribution copies live on the workhorses.
 #
 # Owner policy (2026-11-15): LOCAL-ONLY destination for now, daily run,
 # 14-day retention, log-file-only alerting (this script logs loudly and
@@ -22,11 +25,6 @@ fi
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
 BACKUP_LOG="$BACKUP_DIR/backup.log"
-# Space-separated SSH targets (aliases from ~/.ssh/config or user@host) of
-# the workhorses whose pinned templates are rsynced into the backup tree.
-# Empty = template sync is SKIPPED with a loud warning.
-WORKHORSE_SSH_TARGETS="${WORKHORSE_SSH_TARGETS:-}"
-WORKHORSE_IMAGES_DIR="${WORKHORSE_IMAGES_DIR:-/var/lib/libvirt/images/ctf/images}"
 # Reserved for the future off-machine copy (owner deferred the decision):
 # when nonempty, the backup tree is mirrored there with rsync -a --delete.
 BACKUP_REMOTE_DEST="${BACKUP_REMOTE_DEST:-}"
@@ -87,30 +85,14 @@ docker run --rm -v "$ATTACH_VOL":/src:ro -v "$(cd "$BACKUP_DIR" && pwd)":/dst \
   alpine tar czf "/dst/attachments-$stamp.tar.gz" -C /src .
 [[ -s "$BACKUP_DIR/attachments-$stamp.tar.gz" ]] || fail "attachments tar is empty"
 
-# --- 3b. Templates volume -------------------------------------------------------
-# Operator-uploaded machine templates (§19 data class): same treatment as
-# attachments. The volume name is resolved from the app container mounts.
-APP_CID="$(docker compose ps -q app)"
-TEMPLATES_VOL="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/private_templates"}}{{.Name}}{{end}}{{end}}' "$APP_CID")"
-[[ -n "$TEMPLATES_VOL" ]] || fail "templates volume not mounted on the app container"
-log "Tarring templates volume '$TEMPLATES_VOL'"
-docker run --rm -v "$TEMPLATES_VOL":/src:ro -v "$(cd "$BACKUP_DIR" && pwd)":/dst \
-  alpine tar czf "/dst/templates-$stamp.tar.gz" -C /src .
-[[ -s "$BACKUP_DIR/templates-$stamp.tar.gz" ]] || fail "templates tar is empty"
+# --- 3b. Pinned VM templates: deliberately NOT backed up ---------------------
+# Owner decision (2026-12-01): template tars (multi-gigabyte per run) filled
+# the controller disk and crashed the database on 2026-11-25. Templates are
+# launch content: re-creatable via the build flow, and every workhorse holds
+# its own verified distribution copy (template-verify against the recorded
+# sha256). If you need a template off-box, copy it from a workhorse by hand.
 
-# --- 4. Workhorse pinned templates -------------------------------------------
-if [[ -n "$WORKHORSE_SSH_TARGETS" ]]; then
-  for host in $WORKHORSE_SSH_TARGETS; do
-    log "Rsyncing pinned templates from $host:$WORKHORSE_IMAGES_DIR"
-    rsync -a --delete "$host:$WORKHORSE_IMAGES_DIR/" "$BACKUP_DIR/templates/$host/"
-  done
-else
-  log "WARNING: WORKHORSE_SSH_TARGETS is empty — template sync SKIPPED."
-  log "WARNING: Templates are owner-supplied launch content (§19); without"
-  log "WARNING: this sync or your own off-machine copy they are not backed up."
-fi
-
-# --- 5. Retention --------------------------------------------------------------
+# --- 4. Retention ------------------------------------------------------------
 # Keep the newest $BACKUP_RETENTION_DAYS sets: prune per family (app db,
 # guacamole_db, attachments) by count so one backup run never starves the
 # other families of their full window.
@@ -121,10 +103,9 @@ prune_family() {
 prune_family "db-$APP_DB-*.dump" "$BACKUP_RETENTION_DAYS"
 prune_family "db-guacamole_db-*.dump" "$BACKUP_RETENTION_DAYS"
 prune_family "attachments-*.tar.gz" "$BACKUP_RETENTION_DAYS"
-prune_family "templates-*.tar.gz" "$BACKUP_RETENTION_DAYS"
 log "Retention: keeping the last $BACKUP_RETENTION_DAYS of each family"
 
-# --- 6. Reserved off-machine hook (owner deferred) ------------------------------
+# --- 5. Reserved off-machine hook (owner deferred) ------------------------------
 if [[ -n "$BACKUP_REMOTE_DEST" ]]; then
   log "Mirroring backup tree to $BACKUP_REMOTE_DEST"
   rsync -a --delete "$BACKUP_DIR/" "$BACKUP_REMOTE_DEST/"
@@ -133,5 +114,5 @@ else
 fi
 
 log "Summary (this run):"
-ls -lh "$APP_DUMP" "$GUAC_DUMP" "$BACKUP_DIR/attachments-$stamp.tar.gz" "$BACKUP_DIR/templates-$stamp.tar.gz" | sed 's/^/    /'
+ls -lh "$APP_DUMP" "$GUAC_DUMP" "$BACKUP_DIR/attachments-$stamp.tar.gz" | sed 's/^/    /'
 log "BACKUP OK"
