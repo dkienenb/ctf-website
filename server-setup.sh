@@ -118,7 +118,8 @@ cp backup/ctf-backup.timer /etc/systemd/system/ctf-backup.timer
 chown root:root /etc/systemd/system/ctf-backup.{service,timer}
 chmod 644 /etc/systemd/system/ctf-backup.{service,timer}
 systemctl daemon-reload
-systemctl enable --now ctf-backup.timer
+systemctl enable --now ctf-backup.timer \
+  || warn "ctf-backup.timer did not start — check: journalctl -u ctf-backup -n 30"
 # First run: prove the pipeline immediately instead of waiting for 04:30.
 if ! compgen -G "$REPO_DIR/backups/db-*.dump" >/dev/null; then
   log "No backups yet — running the first one now"
@@ -142,8 +143,10 @@ if [[ -f /etc/ctf/tunnel-token ]]; then
   chown root:root /etc/systemd/system/ctf-tunnel.service
   chmod 644 /etc/systemd/system/ctf-tunnel.service
   systemctl daemon-reload
-  systemctl enable --now ctf-tunnel.service
-  systemctl is-active ctf-tunnel.service || warn "ctf-tunnel.service failed to start — check: journalctl -u ctf-tunnel -n 30"
+  # enable --now exits nonzero when the START fails (bad token); under set -e
+  # that would abort the whole setup — degrade to a warning instead.
+  systemctl enable --now ctf-tunnel.service \
+    || warn "ctf-tunnel.service did not start — check: journalctl -u ctf-tunnel -n 30"
 else
   warn "No /etc/ctf/tunnel-token — the public Cloudflare entry will not survive reboots."
   warn "Fetch the token: Zero Trust dashboard → Networks → Tunnels → ctf-portal →"
@@ -159,5 +162,5 @@ systemctl list-timers ctf-backup.timer --no-pager | sed -n '1,2p' | sed 's/^/   
 log "Public tunnel:"
 systemctl is-active ctf-tunnel.service 2>/dev/null \
   && systemctl is-enabled ctf-tunnel.service 2>/dev/null | sed 's/^/    enabled: /' \
-  || log "    not installed (no /etc/ctf/tunnel-token) — see worker/PROOF-CHECKLIST.md"
+  || log "    not running or not installed — see /etc/ctf/tunnel-token + worker/PROOF-CHECKLIST.md"
 log "Server setup complete."
