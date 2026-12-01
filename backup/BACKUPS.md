@@ -19,6 +19,15 @@ Owner policy (2026-11-15): **local-only** destination for now, **daily** run,
 Retention prunes each family independently to the newest
 `BACKUP_RETENTION_DAYS` (14) sets.
 
+## Disk-space protection (added after the 2026-11-25 outage)
+
+The script refuses to run — and notifies admins — unless the backup
+filesystem has `BACKUP_MIN_FREE_MB` (default 5120) free **plus** the
+estimated run footprint (uncompressed source sizes × 2 + the floor).
+Every artifact write re-checks the floor and aborts mid-run instead of
+risking the database's disk. The script also no longer backs up
+templates, which is what filled the disk in the first place.
+
 ## Schedule (controller machine)
 
 ```bash

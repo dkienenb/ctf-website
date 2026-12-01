@@ -25,6 +25,13 @@ fi
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
 BACKUP_LOG="$BACKUP_DIR/backup.log"
+# Disk-space protection (owner decision 2026-12-01, after the 2026-11-25
+# outage): the script must NEVER be able to fill the disk that the
+# database lives on. Pre-flight refuses to run unless the backup
+# filesystem has the floor free PLUS the estimated backup size with
+# margin; each artifact write re-checks and aborts mid-run rather than
+# risking a full disk.
+BACKUP_MIN_FREE_MB="${BACKUP_MIN_FREE_MB:-5120}"
 # Reserved for the future off-machine copy (owner deferred the decision):
 # when nonempty, the backup tree is mirrored there with rsync -a --delete.
 BACKUP_REMOTE_DEST="${BACKUP_REMOTE_DEST:-}"
@@ -57,8 +64,39 @@ docker compose ps --status running >/dev/null 2>&1 \
 PGUSER="${POSTGRES_USER:-ctf}"
 APP_DB="${POSTGRES_DB:-ctf}"
 
+# --- 0. Disk-space protection --------------------------------------------------
+free_mb() { df -Pm "$BACKUP_DIR" | awk 'NR==2 {print $4}'; }
+check_free() {
+  local need_mb="$1" what="$2"
+  local have
+  have=$(free_mb)
+  if (( have < need_mb )); then
+    fail "Only ${have}MB free on the backup filesystem — ${what} needs ${need_mb}MB. \
+Free space (or raise retention pruning / adjust BACKUP_MIN_FREE_MB); \
+refusing to risk the database's disk."
+  fi
+  log "Disk check ok: ${have}MB free (need ${need_mb}MB for ${what})"
+}
+
+log "Pre-flight disk checks (floor ${BACKUP_MIN_FREE_MB}MB)"
+check_free "$BACKUP_MIN_FREE_MB" "the pre-flight floor"
+
+# Resolve the attachments volume up front (needed by the estimate).
+APP_CID="$(docker compose ps -q app)"
+ATTACH_VOL="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/private_attachments"}}{{.Name}}{{end}}{{end}}' "$APP_CID")"
+[[ -n "$ATTACH_VOL" ]] || fail "attachments volume not mounted on the app container"
+
+# Estimate the run's worst-case footprint: uncompressed source sizes with
+# a 2x margin (pg_dump -Fc actually compresses well below source size).
+DB_SOURCE_MB="$(docker compose exec -T db psql -U "$PGUSER" -tAc \
+  "SELECT (pg_database_size('${APP_DB}') + pg_database_size('guacamole_db')) / 1048576")"
+ATTACH_MB="$(docker run --rm -v "$ATTACH_VOL":/src:ro alpine du -sm /src | awk '{print $1}')"
+ESTIMATE_MB=$(( (DB_SOURCE_MB + ATTACH_MB) * 2 + BACKUP_MIN_FREE_MB ))
+check_free "$ESTIMATE_MB" "the estimated backup (db ${DB_SOURCE_MB}MB + attachments ${ATTACH_MB}MB, 2x margin + floor)"
+
 # --- 1. Application database ------------------------------------------------
 log "Dumping app database '$APP_DB'"
+check_free "$BACKUP_MIN_FREE_MB" "the app database dump"
 docker compose exec -T db pg_dump -U "$PGUSER" -d "$APP_DB" -Fc \
   > "$BACKUP_DIR/db-$APP_DB-$stamp.dump"
 APP_DUMP="$BACKUP_DIR/db-$APP_DB-$stamp.dump"
@@ -71,16 +109,15 @@ docker compose exec -i db sh -c 'pg_restore --list' < "$APP_DUMP" >/dev/null \
 # stores the connection records the grants point at; dump it so a restore
 # needs no re-registration dance. The app DB user is the cluster superuser.
 log "Dumping guacamole_db"
+check_free "$BACKUP_MIN_FREE_MB" "the guacamole_db dump"
 docker compose exec -T db pg_dump -U "$PGUSER" -d guacamole_db -Fc \
   > "$BACKUP_DIR/db-guacamole_db-$stamp.dump"
 GUAC_DUMP="$BACKUP_DIR/db-guacamole_db-$stamp.dump"
 [[ -s "$GUAC_DUMP" ]] || fail "guacamole_db dump is empty"
 
 # --- 3. Attachments volume ----------------------------------------------------
-APP_CID="$(docker compose ps -q app)"
-ATTACH_VOL="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/private_attachments"}}{{.Name}}{{end}}{{end}}' "$APP_CID")"
-[[ -n "$ATTACH_VOL" ]] || fail "attachments volume not mounted on the app container"
 log "Tarring attachments volume '$ATTACH_VOL'"
+check_free "$BACKUP_MIN_FREE_MB" "the attachments tar"
 docker run --rm -v "$ATTACH_VOL":/src:ro -v "$(cd "$BACKUP_DIR" && pwd)":/dst \
   alpine tar czf "/dst/attachments-$stamp.tar.gz" -C /src .
 [[ -s "$BACKUP_DIR/attachments-$stamp.tar.gz" ]] || fail "attachments tar is empty"
@@ -114,5 +151,6 @@ else
 fi
 
 log "Summary (this run):"
+check_free "$BACKUP_MIN_FREE_MB" "the post-run floor"
 ls -lh "$APP_DUMP" "$GUAC_DUMP" "$BACKUP_DIR/attachments-$stamp.tar.gz" | sed 's/^/    /'
 log "BACKUP OK"
