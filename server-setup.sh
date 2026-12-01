@@ -10,6 +10,9 @@
 #   4. portal reachable through the Caddy gateway
 #   5. daily backup timer installed (backup/BACKUPS.md), with an initial
 #      backup on first run
+#   6. public tunnel connector installed (worker/ctf-tunnel.service) when
+#      the token is present — the 2026-12-01 outage: an ad-hoc connector
+#      died with the machine and the public entry stayed down a week
 #
 # Re-running after `git pull` is how the deployment gets updated
 # (migrations + collectstatic run in the app entrypoint).
@@ -120,9 +123,39 @@ if ! compgen -G "$REPO_DIR/backups/db-*.dump" >/dev/null; then
   "$REPO_DIR/backup/backup.sh"
 fi
 
+# --- 6. Public tunnel connector (Cloudflare) ---------------------------------------
+# The public entry must survive reboots. Idempotent: when the tunnel token
+# is installed, the connector is installed + enabled; otherwise warn loudly.
+if [[ -f /etc/ctf/tunnel-token ]]; then
+  TUNNEL_BIN=/usr/local/bin/cloudflared
+  if [[ ! -x "$TUNNEL_BIN" ]]; then
+    src="$(ls -1 /home/*/.config/.wrangler/cloudflared/*/cloudflared 2>/dev/null | head -n1 || true)"
+    if [[ -n "$src" ]]; then
+      install -m 755 "$src" "$TUNNEL_BIN"
+    else
+      warn "cloudflared binary not found under /home/*/.config/.wrangler — copy it to $TUNNEL_BIN."
+    fi
+  fi
+  cp worker/ctf-tunnel.service /etc/systemd/system/ctf-tunnel.service
+  chown root:root /etc/systemd/system/ctf-tunnel.service
+  chmod 644 /etc/systemd/system/ctf-tunnel.service
+  systemctl daemon-reload
+  systemctl enable --now ctf-tunnel.service
+  systemctl is-active ctf-tunnel.service || warn "ctf-tunnel.service failed to start — check: journalctl -u ctf-tunnel -n 30"
+else
+  warn "No /etc/ctf/tunnel-token — the public Cloudflare entry will not survive reboots."
+  warn "Fetch the token: Zero Trust dashboard → Networks → Tunnels → ctf-portal →"
+  warn "'Install and run a connector' (or: cd worker && npx wrangler). Install it at"
+  warn "/etc/ctf/tunnel-token (chmod 600), then re-run this setup."
+fi
+
 # --- Summary --------------------------------------------------------------------------
 log "Stack:"
 docker compose ps --format '{{.Service}}\t{{.Status}}' | sed 's/^/    /'
 log "Backup schedule:"
 systemctl list-timers ctf-backup.timer --no-pager | sed -n '1,2p' | sed 's/^/    /'
+log "Public tunnel:"
+systemctl is-active ctf-tunnel.service 2>/dev/null \
+  && systemctl is-enabled ctf-tunnel.service 2>/dev/null | sed 's/^/    enabled: /' \
+  || log "    not installed (no /etc/ctf/tunnel-token) — see worker/PROOF-CHECKLIST.md"
 log "Server setup complete."
