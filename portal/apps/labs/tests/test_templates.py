@@ -785,3 +785,80 @@ class ReceiveArtifactEdgeCaseTests(TestCase):
         self.assertTrue(results[-1]["complete"])
         image = MachineImage.objects.get(role="attacker", version="kali-recv")
         self.assertEqual(image.disk_size, len(content))
+
+
+class BuildActionPageTests(TestCase):
+    """The build page's action buttons through the real view (capture,
+    discard, upload-retry, unknown action) — services were covered, the
+    page flow was not."""
+
+    def setUp(self):
+        self.admin = make_admin("560000000000000001")
+        self.client.force_login(self.admin)
+        self.host = make_host("action-host")
+
+    def _start(self, version, complete=True):
+        from portal.apps.labs import services as lab_services
+        from portal.apps.labs.models import MachineBuild
+        self.client.post(reverse("manage-build-start"), {
+            "host": self.host.id, "role": "attacker", "base_version": "",
+            "version": version, "ssh_user": "root",
+        })
+        build = MachineBuild.objects.get(version=version)
+        if complete:
+            # Finish the boot so the build is READY (actionable).
+            services.complete_command(self.host, f"build-{build.id}-start",
+                                      "ok", {"vnc_port": "6911"})
+            build.refresh_from_db()
+        return build
+
+    def test_capture_button_queues_capture(self):
+        from portal.apps.labs.models import HostCommand, MachineBuild
+        build = self._start("kali-btn")
+        response = self.client.post(reverse("manage-build-action", args=[build.id]),
+                                    {"do": "capture"})
+        self.assertEqual(response.status_code, 302)
+        build.refresh_from_db()
+        self.assertEqual(build.state, MachineBuild.State.CAPTURING)
+        self.assertTrue(HostCommand.objects.filter(
+            op_id=f"build-{build.id}-capture", status="pending").exists())
+
+    def test_discard_button_queues_discard(self):
+        from portal.apps.labs.models import HostCommand, MachineBuild
+        build = self._start("kali-btn-discard")
+        response = self.client.post(reverse("manage-build-action", args=[build.id]),
+                                    {"do": "discard"})
+        self.assertEqual(response.status_code, 302)
+        build.refresh_from_db()
+        self.assertEqual(build.state, MachineBuild.State.DISCARDING)
+        self.assertTrue(HostCommand.objects.filter(
+            op_id=f"build-{build.id}-discard", status="pending").exists())
+
+    def test_upload_button_only_applies_to_captured_builds(self):
+        from portal.apps.labs.models import MachineBuild
+        build = self._start("kali-btn-upload")
+        MachineBuild.objects.filter(pk=build.pk).update(state=MachineBuild.State.READY)
+        response = self.client.post(reverse("manage-build-action", args=[build.id]),
+                                    {"do": "upload"})
+        self.assertEqual(response.status_code, 302)  # refused: only captured builds
+        build.refresh_from_db()
+        self.assertEqual(build.state, MachineBuild.State.READY)  # untouched
+        # Captured → the retry queues.
+        MachineBuild.objects.filter(pk=build.pk).update(state=MachineBuild.State.CAPTURED)
+        response = self.client.post(reverse("manage-build-action", args=[build.id]),
+                                    {"do": "upload"})
+        self.assertEqual(response.status_code, 302)
+
+    def test_unknown_action_is_refused_cleanly(self):
+        from portal.apps.labs.models import MachineBuild
+        build = self._start("kali-btn-unknown")
+        response = self.client.post(reverse("manage-build-action", args=[build.id]),
+                                    {"do": "nuke"})
+        self.assertEqual(response.status_code, 302)
+        build.refresh_from_db()
+        self.assertEqual(build.state, MachineBuild.State.READY)  # nothing happened
+
+    def test_get_redirects_without_action(self):
+        build = self._start("kali-btn-get")
+        self.assertEqual(
+            self.client.get(reverse("manage-build-action", args=[build.id])).status_code, 302)

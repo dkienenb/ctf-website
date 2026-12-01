@@ -8,3 +8,4 @@ node_modules/
 private_attachments/
 private_templates/
 backups/
+.coverage

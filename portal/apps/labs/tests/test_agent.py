@@ -138,6 +138,8 @@ class AgentExecutorTests(TestCase):
 
             def virsh_probe(self, *args):
                 self.calls.append(args)
+                if args[0] == "net-update":
+                    return 0, ""  # the target DNS pin succeeds in tests
                 return self.probes.get(args[0], (1, ""))
 
             def domain_exists(self, name):
